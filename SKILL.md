@@ -7,7 +7,7 @@ license: MIT
 metadata:
   hermes:
     tags: [superpowers, workflow, brainstorming, git-worktree, subagent, planning]
-    related_skills: [test-driven-development, systematic-debugging, requesting-code-review, plan, subagent-driven-development]
+    related_skills: [test-driven-development, systematic-debugging, requesting-code-review, plan]
 ---
 
 # Superpowers Workflow
@@ -65,10 +65,9 @@ Phase 3: SUBAGENT-DRIVEN DEVELOPMENT
 - Пойми текущую архитектуру и конвенции
 
 #### 1.2 Ask clarifying questions
-- Задавай вопросы **по одному за раз** (для простых задач может хватить 1 вопроса, для сложных — серия)
+- Задавай вопросы **по одному за раз**
 - Фокус: purpose, constraints, success criteria
 - Предпочитай multiple-choice вопросы
-- Если пользователь отвечает «да» без уточнений — считай это утверждением и продолжай
 
 #### 1.3 Propose 2-3 approaches
 - С вариантами и trade-offs
@@ -81,7 +80,6 @@ Phase 3: SUBAGENT-DRIVEN DEVELOPMENT
 
 #### 1.5 Write design doc
 - Сохрани в `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`
-  - Если проект не использует `docs/superpowers/`, допустимы альтернативы: `docs/design/YYYY-MM-DD-<topic>.md` или `.hermes/plans/YYYY-MM-DD-<topic>-design.md`
 - Используй `write_file` для создания документа
   - **Windows note:** `write_file` не принимает `/d/...` (MSYS) как абсолютный путь — он резолвится в `C:\d\...`. Используй либо абсолютный `C:/Users/...` путь, либо создавай файл через `terminal` с `cat > path << 'EOF'`.
 - Если репозиторий ещё не инициализирован — создай его: `git init && git config user.email ...`
@@ -100,9 +98,7 @@ Phase 3: SUBAGENT-DRIVEN DEVELOPMENT
 Покажи пользователю:
 > "Spec написан и закоммичен в `<path>`. Пожалуйста, проверьте — нужны ли изменения перед тем, как я начну писать план реализации."
 
-Жди ответа.
-- Если пользователь перечислил конкретные изменения — сделай их, повторно прогони self-review, покажи снова.
-- Если ответ — краткое утверждение («да», «ок», «looks good», «утверждаю», «go ahead») без конкретных замечаний — **считай это утверждением spec** и переходи к шагу 1.8. Не выпытывай изменения там, где их нет: пользователь сказал «да» — значит всё в порядке.
+Жди ответа. Если изменения — сделай их, повторно прогони self-review.
 
 #### 1.8 Create implementation plan
 После утверждения spec создай детальный план реализации. Используй навык `plan` или напиши план в `.hermes/plans/<topic>-plan.md`:
@@ -187,23 +183,118 @@ npm test 2>/dev/null || cargo test 2>/dev/null || python -m pytest 2>/dev/null |
 
 ## Phase 3: Subagent-Driven Development
 
-Детальная процедура выполнения плана через subagent'ов описана в скиле **`subagent-driven-development`** (загрузить: `/skill subagent-driven-development`).
+### Цель
+Выполнить implementation plan через под-агентов (`delegate_task`) с двухстадийным review после каждой задачи.
 
-### Интеграция с superpowers-workflow
+### Принципы
+- **Свежий subagent на каждую задачу** — изолированный контекст, никакого наследия предыдущих задач
+- **Двухстадийный review после каждой задачи:** сначала spec compliance, затем code quality
+- **Непрерывное выполнение** — по умолчанию не останавливайся между задачами. Но если задача необычно большая, изменяет критическую инфраструктуру, удаляет данные или принимает необратимые решения — сообщи пользователю и запроси подтверждение перед продолжением.
+- **Только причины остановиться:** BLOCKED, неразрешимая неоднозначность, все задачи выполнены, пользователь запросил паузу
 
-| Шаг superpowers | Что делает |
-|----------------|------------|
-| **3.1** Read plan, create todo | Прочитай implementation plan из Фазы 1.8. Создай `todo` со всеми задачами |
-| **3.2** Per-task loop → dispatch + two-stage review | Выполняется через `subagent-driven-development`: каждая задача → свежий `delegate_task` → spec review → quality review |
-| **3.3** Final review | `delegate_task(goal="Final code review for entire implementation")` — проверяет все задачи целиком |
-| **3.4** Finish | Удали worktree (если создавался): `cd "$(git rev-parse --git-common-dir)/.." && git worktree remove -f .worktrees/<branch>`. На Windows fallback: `rm -rf .worktrees/<branch>`. Предложи merge/PR/keep/discard |
+### Шаги
 
-### Важно для superpowers-workflow
+#### 3.1 Read plan, create TodoWrite
+- Прочитай implementation plan (из Фазы 1.8 или отдельного файла)
+- Извлеки все задачи с полным текстом и контекстом
+- Создай `todo` со всеми задачами (status: pending)
 
-- **Task'и запускать последовательно**, не параллельно — subagent'ы редактируют одни и те же файлы
-- **Не останавливаться между задачами** — пауза только при BLOCKED, critical infrastructure change или по запросу пользователя
-- **Worktree очищается** в основном скиле (шаг 3.4), не внутри subagent'ов
-- **Финальный review** запускается из основного скила, чтобы видеть всю картину
+#### 3.2 Per-task loop
+
+Для каждой задачи:
+
+**a. Dispatch implementer subagent**
+```python
+delegate_task(
+    goal="Implement task <N>: <task description>",
+    context="""...""",
+    toolsets=["terminal", "file"],
+    role="leaf"
+)
+```
+
+Subagent должен вернуть:
+- Что сделано (файлы, тесты)
+- Статус: DONE / DONE_WITH_CONCERNS / NEEDS_CONTEXT / BLOCKED
+- Git SHA коммита
+
+**b. Handle subagent response:**
+- **DONE** → переходи к spec review
+- **DONE_WITH_CONCERNS** → прочитай concerns, если серьёзные — фикс, если наблюдения — пропускай
+- **NEEDS_CONTEXT** → предоставь контекст и re-dispatch
+- **BLOCKED** → assessment: если контекст — re-dispatch; если таск слишком сложный — разбей; если план неверный — эскалируй пользователю
+
+**c. Spec compliance review**
+```python
+delegate_task(
+    goal="Spec compliance review for task <N>",
+    context="""Проверь, что реализация соответствует spec.
+    Task: <текст задачи>
+    Spec: <релевантная часть spec>
+    Реализация: <git SHA / описание>
+
+    Критерии:
+    - Все requirement-ы из задачи реализованы?
+    - Нет лишнего функционала?
+    - Соответствует ли API/интерфейс spec?
+
+    Ответь: ✅ Spec compliant или ❌ Issues с описанием.""",
+    toolsets=["terminal", "file"],
+    role="leaf"
+)
+```
+
+Если ❌ — верни задачу implementer-у (тот же subagent) на доработку, затем повторный review.
+
+**d. Code quality review**
+```python
+delegate_task(
+    goal="Code quality review for task <N>",
+    context="""Проверь качество кода задачи <N>.
+    Task: <текст задачи>
+    Git SHA: <SHA>
+
+    Критерии:
+    - Соответствие код-стайлу проекта
+    - Адекватная тестовая покрытие
+    - Нет хардкода, магических чисел
+    - Нет дублирования кода
+    - Понятные имена переменных/функций
+
+    Ответь: ✅ Approved или ❌ Issues с описанием.""",
+    toolsets=["terminal", "file"],
+    role="leaf"
+)
+```
+
+Если ❌ — верни implementer-у на фикс, затем повторный review.
+
+**e. Mark task complete**
+- Обнови `todo` — status: completed
+
+#### 3.3 Final review
+После всех задач запусти финальный code review всего implementation:
+```python
+delegate_task(
+    goal="Final code review for entire implementation",
+    context="""Проверь всё целиком.
+    Spec: <link>
+    Plan: <link>
+    Все коммиты на ветке <branch>.
+
+    Проверь:
+    - Все ли задачи реализованы?
+    - Нет ли регрессий?
+    - Тесты проходят?
+    - Нет ли конфликтов между задачами?""",
+    toolsets=["terminal", "file"],
+    role="leaf"
+)
+```
+
+#### 3.4 Finish
+- Удали worktree (если создавался): сначала вернись в корень репозитория (`cd "$(git rev-parse --git-common-dir)/.."`), затем `git worktree remove -f .worktrees/<branch>`. На Windows может потребоваться `rm -rf .worktrees/<branch>` как fallback, если `git worktree remove` оставляет stale-директорию.
+- Предложи опции: merge/PR/keep/discard
 
 ---
 
